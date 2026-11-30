@@ -1,0 +1,247 @@
+    ### Apache Kafka Kraft ###
+
+-----**** Update and install necessary packages ****-----
+
+sudo apt-get update && sudo apt-get -y install curl uuid-runtime net-tools netcat-traditional
+
+-----**** Install java ****-----
+
+sudo apt install openjdk-17-jdk -y
+
+java -version
+
+
+-----**** Send key to DC ****-----
+
+scp -i abc.pem abc.pem ubuntu@oub-ip:~/.ssh/
+
+
+-----**** Configure profile ****-----
+
+nano .profile   
+
+eval `ssh-agent` ssh-add /home/ubuntu/.ssh/mushu-ubuntu.pem
+
+source .profile
+
+
+-----**** Set swappiness ****-----
+
+sudo sysctl vm.swappiness=1
+
+echo 'vm.swappiness=1' | sudo tee --append /etc/sysctl.conf
+
+
+-----**** Download kafka ****-----
+
+wget https://archive.apache.org/dist/kafka/3.7.0/kafka_2.13-3.7.0.tgz
+
+tar -xvzf kafka_2.13-3.7.0.tgz
+
+sudo mv kafka_2.13-3.7.0 /usr/local/kafka
+
+sudo chown ubuntu:ubuntu -R /usr/local/kafka
+
+
+-----**** Configure environment variable ****-----
+
+nano .bashrc
+
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+export KAFKA_HOME=/usr/local/kafka
+export PATH=$PATH:$KAFKA_HOME/bin
+export PATH=$PATH:$KAFKA_HOME/config
+export PATH=$PATH:/usr/local/kafka/bin/
+export PATH=$PATH:/usr/local/kafka/config/
+
+source .bashrc
+
+
+###### Create an Image at this point and launch 2 more instances from this ami
+
+
+-----**** Configure hosts ****-----
+
+sudo nano /etc/hosts
+
+172.31.81.58 ip-172-31-81-58.ec2.internal kf1
+172.31.90.58 ip-172-31-90-58.ec2.internal kf2
+172.31.84.245 ip-172-31-84-245.ec2.internal kf3
+
+## Do this on all 3 nodes
+
+
+-----**** Install dsh ****-----
+
+sudo apt-get install dsh -y
+
+sudo nano /etc/dsh/machines.list
+
+#localhost
+
+kf1
+
+kf2
+
+kf3
+
+sudo nano /etc/dsh/dsh.conf
+
+remoteshell =ssh
+
+dsh -a uptime
+
+
+-----**** Creating and attaching volumes ****-----
+
+## Create 3 volumes and attach to instances
+
+dsh -a sudo lsblk
+
+dsh -a sudo file -s /dev/xvdf 
+
+dsh -a sudo apt-get install xfsprogs
+
+dsh -a sudo mkfs -t xfs /dev/xvdf
+
+dsh -a sudo mkdir -p /data/kafka
+
+dsh -a sudo mount /dev/xvdf /data/kafka
+
+dsh -a sudo lsblk
+
+df -h /data/kafka
+
+
+## Making EBS automount on reboot
+
+dsh -a sudo cp /etc/fstab /etc/fstab.bak
+
+sudo su
+echo '/dev/xvdf /data/kafka xfs defaults 0 0' >> /etc/fstab
+exit
+
+ssh kf2
+sudo su
+echo '/dev/xvdf /data/kafka xfs defaults 0 0' >> /etc/fstab
+exit
+
+ssh kf3
+sudo su
+echo '/dev/xvdf /data/kafka xfs defaults 0 0' >> /etc/fstab
+exit
+
+    dsh -a sudo cat /etc/fstab
+
+
+## Reboot instances from console
+
+dsh -a sudo lsblk
+
+
+-----**** Configuring system to open 100000 files ****----
+
+echo "* hard nofile 100000
+* soft nofile 100000" | sudo tee --append /etc/security/limits.conf
+
+ssh kf2
+
+echo "* hard nofile 100000
+* soft nofile 100000" | sudo tee --append /etc/security/limits.conf
+
+exit
+
+ssh kf3
+
+echo "* hard nofile 100000
+* soft nofile 100000" | sudo tee --append /etc/security/limits.conf
+
+exit
+
+
+## Reboot instances from console
+
+##
+
+dsh -a sudo chown -R ubuntu:ubuntu /data/kafka
+
+
+-----**** Generate Clutser ID once ****----
+
+uuidgen
+
+27d5d977-939d-45d0-9f23-4b4395312889
+(Run only on one node - save the output)
+
+
+-----**** Generate voter string ****----
+
+1@kf1:9093,2@kf2:9093,3@kf3:9093
+
+
+------**** Configure kafka properties ****-----
+
+dsh -a rm /usr/local/kafka/config/kraft/server.properties
+
+nano /usr/local/kafka/config/kraft/server.properties
+
+
+## Do this on all nodes
+
+------**** Format and initialise Kafka Storage ****-----
+
+dsh -a /usr/local/kafka/bin/kafka-storage.sh format \
+-t 27d5d977-939d-45d0-9f23-4b4395312889 \
+-c /usr/local/kafka/config/kraft/server.properties
+
+
+-----**** Configure kafka bootscripts ****-----
+
+sudo nano /etc/systemd/system/kafka.service
+
+(Copy contents from file)
+
+## Do this on all three nodes
+
+-----**** Start kafka cluster ****-----
+dsh -a sudo systemctl daemon-reload
+
+dsh -a sudo systemctl enable kafka
+
+dsh -a sudo systemctl start kafka
+
+sudo systemctl status kafka
+
+nc -vz kf2 9092
+
+nc -vz kf3 9092
+
+## Check logs
+
+tail -f /usr/local/kafka/logs/server.log
+
+ssh kf2 
+
+tail -f /usr/local/kafka/logs/server.log
+
+-----**** Working with kafka ****-----
+
+kafka-topics.sh --create \
+--topic my-topic1 \
+--partitions 3 \
+--replication-factor 3 \
+--bootstrap-server kf1:9092kafka-console-producer.sh \
+ --topic my-topic1 \
+ --bootstrap-server kf1:9092
+kafka-console-consumer.sh \
+ --topic my-topic1 \
+ --from-beginning \
+ --bootstrap-server kf1:9092
+kafka-topics.sh --list \
+ --bootstrap-server kf1:9092
+kafka-topics.sh --describe \
+ --topic my-topic1 \
+ --bootstrap-server kf1:9092
+ kafka-metadata-quorum.sh \
+--bootstrap-server kf1:9092 \
+describe --status
